@@ -1,0 +1,547 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sapu Es: Curling Nusantara</title>
+<style>
+  html,body{margin:0;padding:0;background:#0b2239;height:100%;overflow:hidden}
+  canvas{display:block;width:100vw;height:100vh;cursor:crosshair}
+</style>
+</head>
+<body>
+<canvas id="c" width="1280" height="900" aria-label="Sapu Es curling game"></canvas>
+<script>
+'use strict';
+/* Sapu Es: Curling Nusantara — original offline curling game.
+   No network, no external assets. Mouse + keyboard. */
+const cv=document.getElementById('c'), ctx=cv.getContext('2d');
+const W=1280,H=900;
+const SHEET={x:56,y:96,w:768,h:748};
+const HOUSE={x:SHEET.x+SHEET.w/2,y:252,r:118};
+const HACK={x:HOUSE.x,y:782};
+const HOG_Y=452, BACK_Y=HOUSE.y-HOUSE.r-34, TEE_Y=HOUSE.y;
+const STONE_R=17, ENDS=4, PER_TEAM=4;
+const TEAMS=[
+ {id:0,name:'MERAH',label:'Anda · Merah',color:'#d63a2f',dark:'#8f1f18',light:'#ff8a7a'},
+ {id:1,name:'BIRU',label:'Lawan AI · Biru',color:'#1479b8',dark:'#0a4a73',light:'#7cc7ee'}
+];
+let seed=20261228;
+function rnd(){seed=(seed*1664525+1013904223)>>>0;return seed/4294967296;}
+function clamp(v,a,b){return Math.max(a,Math.min(b,v));}
+function dist(a,b){return Math.hypot(a.x-b.x,a.y-b.y);}
+
+const G={
+  end:1, hammer:0, turn:1, phase:'aim', // aim | moving | endOver | gameOver
+  stones:[], thrown:[0,0], scores:[[],[]], message:'', sub:'',
+  aimAngle:-Math.PI/2, power:0.58, spin:0.35, charging:false, chargeDir:1,
+  sweeping:false, mouse:{x:HOUSE.x,y:HOUSE.y}, aiTimer:0, banner:'', lastScorer:-1,
+  shotNo:0, frozen:false
+};
+window.__game=G;
+
+function remaining(t){return PER_TEAM-G.thrown[t];}
+function total(t){return G.scores[t].reduce((a,b)=>a+b,0);}
+function currentTeam(){return G.turn;}
+
+function resetMatch(){
+  G.end=1;G.hammer=1;G.scores=[[],[]];seed=20261228;startEnd();
+}
+function startEnd(){
+  G.stones=[];G.thrown=[0,0];G.shotNo=0;G.banner='';
+  G.turn=1-G.hammer; // non-hammer throws first, hammer throws last
+  G.phase='aim';G.power=0.58;G.spin=0.35;G.aimAngle=-Math.PI/2;G.sweeping=false;
+  setTurnMessage();
+  if(G.turn===1)G.aiTimer=1.1;
+}
+function setTurnMessage(){
+  const t=TEAMS[G.turn];
+  if(G.turn===0){G.message='Giliran Anda — Merah';G.sub='Gerakkan mouse untuk membidik, tahan klik/Space untuk tenaga, lepas untuk melempar.';}
+  else{G.message='Giliran Lawan AI — Biru';G.sub='AI sedang membaca house…';}
+}
+function scoreEnd(stones){
+  const inHouse=stones.filter(s=>dist(s,HOUSE)<=HOUSE.r+STONE_R)
+    .map(s=>({s,d:dist(s,HOUSE)})).sort((a,b)=>a.d-b.d);
+  if(!inHouse.length)return{team:-1,points:0};
+  const team=inHouse[0].s.team;let points=0;
+  for(const e of inHouse){if(e.s.team===team)points++;else break;}
+  return{team,points};
+}
+window.__scoreEnd=scoreEnd;
+
+function throwStone(team,angle,power,spin){
+  const speed=210+power*430; // px/s
+  const s={x:HACK.x,y:HACK.y,vx:Math.cos(angle)*speed,vy:Math.sin(angle)*speed,
+    team,spin,angle:0,moving:true,trail:[],swept:[],id:G.shotNo+1,crossedHog:false};
+  G.stones.push(s);G.thrown[team]++;G.shotNo++;G.phase='moving';G.sweeping=false;
+  G.message=TEAMS[team].name+' melempar batu '+G.thrown[team]+' dari '+PER_TEAM;
+  G.sub=team===0?'SAPU! Tahan mouse / Space / S untuk menyapu di depan batu — gesekan berkurang, batu meluncur lebih jauh & lebih lurus.':'Batu Biru meluncur…';
+  return s;
+}
+function aiThrow(){
+  // Target: take out player's shot stone if it sits in the house, else draw to the button.
+  const mine=G.stones.filter(s=>s.team===0&&dist(s,HOUSE)<=HOUSE.r+STONE_R)
+    .sort((a,b)=>dist(a,HOUSE)-dist(b,HOUSE));
+  let tx,ty,power;
+  if(mine.length&&rnd()<0.75){tx=mine[0].x;ty=mine[0].y;power=0.86+rnd()*0.10;}
+  else{tx=HOUSE.x+(rnd()-0.5)*70;ty=HOUSE.y+(rnd()-0.5)*56;power=0.55+rnd()*0.09;}
+  const angle=Math.atan2(ty-HACK.y,tx-HACK.x)+(rnd()-0.5)*0.016;
+  const spin=(rnd()-0.5)*0.9;
+  throwStone(1,angle,clamp(power,0.3,1),spin);
+}
+function finishShot(){
+  // Remove hogged / out stones (simplified, stated in help): thrown stone that
+  // never crossed the hog line, and any stone fully out of the sheet.
+  G.stones=G.stones.filter(s=>{
+    if(s.x<SHEET.x-6||s.x>SHEET.x+SHEET.w+6||s.y<BACK_Y-26)return false;
+    return true;
+  });
+  const last=G.stones[G.stones.length-1];
+  if(last&&!last.crossedHog&&last.y>HOG_Y){G.stones.pop();G.message='Batu tidak melewati garis hog — dikeluarkan.';}
+  G.sweeping=false;
+  if(G.thrown[0]>=PER_TEAM&&G.thrown[1]>=PER_TEAM){finishEnd();return;}
+  G.turn=1-G.turn;G.phase='aim';G.power=0.58;G.aimAngle=-Math.PI/2;
+  setTurnMessage();
+  if(G.turn===1)G.aiTimer=1.0;
+}
+function finishEnd(){
+  const r=scoreEnd(G.stones);
+  G.scores[0].push(r.team===0?r.points:0);
+  G.scores[1].push(r.team===1?r.points:0);
+  G.lastScorer=r.team;
+  if(r.team===-1){G.banner='END '+G.end+': KOSONG (BLANK) — hammer tetap di '+TEAMS[G.hammer].name;}
+  else{
+    G.banner='END '+G.end+': '+TEAMS[r.team].name+' mencetak '+r.points+' poin!';
+    G.hammer=1-r.team; // scoring team gives hammer away
+  }
+  if(G.end>=ENDS){
+    G.phase='gameOver';
+    const a=total(0),b=total(1);
+    G.message=a===b?'SERI '+a+' — '+b:(a>b?'ANDA MENANG ':'AI MENANG ')+a+' — '+b;
+    G.sub='Klik tombol MAIN LAGI atau tekan R untuk pertandingan baru.';
+  }else{
+    G.phase='endOver';
+    G.message=G.banner;
+    G.sub='Hammer end berikutnya: '+TEAMS[G.hammer].name+' (melempar terakhir). Klik END BERIKUTNYA / Enter.';
+  }
+}
+function nextEnd(){if(G.phase==='endOver'){G.end++;startEnd();}}
+
+function stepPhysics(dt){
+  const sub=4,h=dt/sub;
+  for(let k=0;k<sub;k++){
+    for(const s of G.stones){
+      if(!s.moving)continue;
+      const sp=Math.hypot(s.vx,s.vy);
+      if(sp<=0){s.moving=false;continue;}
+      const isThrown=s===G.stones[G.stones.length-1];
+      const sweepingNow=G.sweeping&&isThrown&&s.team===0;
+      const aiSweep=isThrown&&s.team===1&&sp<190;
+      const fric=(sweepingNow||aiSweep)?150:188;
+      // curl: lateral acceleration, stronger as the stone slows; sweeping straightens it
+      const curl=s.spin*(sweepingNow?7:20)*clamp(160/(sp+60),0.35,1.5);
+      const px=-s.vy/sp,py=s.vx/sp;
+      s.vx+=px*curl*h;s.vy+=py*curl*h;
+      const nsp=Math.max(0,sp-fric*h);
+      if(nsp===0){s.vx=0;s.vy=0;s.moving=false;}
+      else{s.vx*=nsp/sp;s.vy*=nsp/sp;}
+      s.x+=s.vx*h;s.y+=s.vy*h;s.angle+=s.spin*h*2.2;
+      if(s.y<HOG_Y)s.crossedHog=true;
+      if(k===0){
+        s.trail.push({x:s.x,y:s.y,swept:sweepingNow||aiSweep});
+        if(s.trail.length>260)s.trail.shift();
+      }
+      // side boards
+      if(s.x<SHEET.x+STONE_R){s.x=SHEET.x+STONE_R;s.vx=Math.abs(s.vx)*0.55;}
+      if(s.x>SHEET.x+SHEET.w-STONE_R){s.x=SHEET.x+SHEET.w-STONE_R;s.vx=-Math.abs(s.vx)*0.55;}
+    }
+    // stone-stone collisions (equal mass, elastic-ish)
+    for(let i=0;i<G.stones.length;i++)for(let j=i+1;j<G.stones.length;j++){
+      const a=G.stones[i],b=G.stones[j];
+      let dx=b.x-a.x,dy=b.y-a.y;const d=Math.hypot(dx,dy),min=STONE_R*2;
+      if(d>0&&d<min){
+        dx/=d;dy/=d;const overlap=(min-d)/2;
+        a.x-=dx*overlap;a.y-=dy*overlap;b.x+=dx*overlap;b.y+=dy*overlap;
+        const rvx=b.vx-a.vx,rvy=b.vy-a.vy,rel=rvx*dx+rvy*dy;
+        if(rel<0){
+          const imp=-rel*0.94;
+          a.vx-=imp*dx;a.vy-=imp*dy;b.vx+=imp*dx;b.vy+=imp*dy;
+          a.moving=b.moving=true;
+          if(b.y<HOG_Y)b.crossedHog=true;if(a.y<HOG_Y)a.crossedHog=true;
+        }
+      }
+    }
+  }
+  if(G.phase==='moving'&&!G.stones.some(s=>s.moving))finishShot();
+}
+
+/* ---------------- drawing ---------------- */
+function rr(x,y,w,h,r){ctx.beginPath();ctx.moveTo(x+r,y);ctx.arcTo(x+w,y,x+w,y+h,r);ctx.arcTo(x+w,y+h,x,y+h,r);ctx.arcTo(x,y+h,x,y,r);ctx.arcTo(x,y,x+w,y,r);ctx.closePath();}
+function text(str,x,y,size,color,align,weight){
+  ctx.fillStyle=color;ctx.font=(weight||'600')+' '+size+'px system-ui, "Segoe UI", sans-serif';
+  ctx.textAlign=align||'left';ctx.textBaseline='middle';ctx.fillText(str,x,y);
+}
+const pebbles=[];{let s2=987654321;const r2=()=>{s2=(s2*1664525+1013904223)>>>0;return s2/4294967296;};
+  for(let i=0;i<900;i++)pebbles.push({x:SHEET.x+r2()*SHEET.w,y:SHEET.y+r2()*SHEET.h,r:0.8+r2()*1.6});}
+
+function drawSheet(){
+  // surround + batik-inspired geometric border (original pattern)
+  ctx.fillStyle='#0b2239';ctx.fillRect(0,0,W,H);
+  ctx.fillStyle='#123a5e';rr(28,68,SHEET.w+56,SHEET.h+56,18);ctx.fill();
+  for(let x=44;x<SHEET.x+SHEET.w+20;x+=34){
+    diamond(x,82);diamond(x,SHEET.y+SHEET.h+42);
+  }
+  for(let y=110;y<SHEET.y+SHEET.h;y+=34){diamond(42,y);diamond(SHEET.x+SHEET.w+38,y);}
+  const g=ctx.createLinearGradient(0,SHEET.y,0,SHEET.y+SHEET.h);
+  g.addColorStop(0,'#eef7fc');g.addColorStop(0.55,'#dceef8');g.addColorStop(1,'#cfe6f4');
+  ctx.fillStyle=g;rr(SHEET.x,SHEET.y,SHEET.w,SHEET.h,10);ctx.fill();
+  ctx.save();rr(SHEET.x,SHEET.y,SHEET.w,SHEET.h,10);ctx.clip();
+  ctx.fillStyle='rgba(120,170,205,0.20)';
+  for(const p of pebbles){ctx.beginPath();ctx.arc(p.x,p.y,p.r,0,7);ctx.fill();}
+  // centre line
+  ctx.strokeStyle='rgba(20,90,140,0.35)';ctx.lineWidth=2;
+  line(HOUSE.x,SHEET.y+8,HOUSE.x,SHEET.y+SHEET.h-8);
+  // house rings
+  ring(HOUSE.r,'#1479b8');ring(88,'#ffffff');ring(58,'#d63a2f');ring(28,'#ffffff');
+  ctx.fillStyle='#f2b705';ctx.beginPath();ctx.arc(HOUSE.x,HOUSE.y,11,0,7);ctx.fill();
+  ctx.strokeStyle='rgba(11,34,57,0.55)';ctx.lineWidth=2;
+  ctx.beginPath();ctx.arc(HOUSE.x,HOUSE.y,11,0,7);ctx.stroke();
+  text('BUTTON',HOUSE.x,HOUSE.y-132,12,'#0a4a73','center','800');
+  // tee / back / hog lines
+  ctx.strokeStyle='rgba(11,34,57,0.6)';ctx.lineWidth=2;
+  line(SHEET.x+10,TEE_Y,SHEET.x+SHEET.w-10,TEE_Y);
+  line(SHEET.x+10,BACK_Y,SHEET.x+SHEET.w-10,BACK_Y);
+  text('BACK LINE',SHEET.x+18,BACK_Y-12,11,'#41657f','left','700');
+  ctx.strokeStyle='#d63a2f';ctx.lineWidth=5;
+  line(SHEET.x+10,HOG_Y,SHEET.x+SHEET.w-10,HOG_Y);
+  text('GARIS HOG',SHEET.x+18,HOG_Y-14,12,'#a3271e','left','800');
+  // hack
+  ctx.fillStyle='#33475c';rr(HACK.x-34,HACK.y+16,68,12,5);ctx.fill();
+  text('HACK',HACK.x,HACK.y+44,11,'#41657f','center','800');
+  ctx.restore();
+  ctx.strokeStyle='rgba(255,255,255,0.35)';ctx.lineWidth=2;rr(SHEET.x,SHEET.y,SHEET.w,SHEET.h,10);ctx.stroke();
+}
+function diamond(x,y){
+  ctx.save();ctx.translate(x,y);ctx.rotate(Math.PI/4);
+  ctx.fillStyle='#f2b705';ctx.fillRect(-6,-6,12,12);
+  ctx.fillStyle='#d63a2f';ctx.fillRect(-3,-3,6,6);ctx.restore();
+}
+function ring(r,color){ctx.fillStyle=color;ctx.beginPath();ctx.arc(HOUSE.x,HOUSE.y,r,0,7);ctx.fill();
+  ctx.strokeStyle='rgba(11,34,57,0.35)';ctx.lineWidth=1.5;ctx.stroke();}
+function line(x1,y1,x2,y2){ctx.beginPath();ctx.moveTo(x1,y1);ctx.lineTo(x2,y2);ctx.stroke();}
+
+function drawTrails(){
+  for(const s of G.stones){
+    if(s.trail.length<2)continue;
+    for(let i=1;i<s.trail.length;i++){
+      const a=s.trail[i-1],b=s.trail[i];
+      ctx.strokeStyle=b.swept?'rgba(255,255,255,0.95)':'rgba(140,185,215,0.45)';
+      ctx.lineWidth=b.swept?15:7;ctx.lineCap='round';
+      line(a.x,a.y,b.x,b.y);
+    }
+  }
+}
+function drawStone(s){
+  ctx.save();ctx.translate(s.x,s.y);
+  ctx.fillStyle='rgba(11,34,57,0.28)';ctx.beginPath();ctx.ellipse(3,5,STONE_R,STONE_R*0.82,0,0,7);ctx.fill();
+  const g=ctx.createRadialGradient(-6,-7,3,0,0,STONE_R);
+  g.addColorStop(0,'#f4f6f8');g.addColorStop(0.65,'#b9c4cd');g.addColorStop(1,'#7d8b96');
+  ctx.fillStyle=g;ctx.beginPath();ctx.arc(0,0,STONE_R,0,7);ctx.fill();
+  ctx.strokeStyle='#54636e';ctx.lineWidth=2;ctx.stroke();
+  ctx.strokeStyle='rgba(84,99,110,0.6)';ctx.lineWidth=1.5;
+  ctx.beginPath();ctx.arc(0,0,STONE_R-4.5,0,7);ctx.stroke();
+  const t=TEAMS[s.team];
+  ctx.fillStyle=t.color;ctx.beginPath();ctx.arc(0,0,9.5,0,7);ctx.fill();
+  ctx.strokeStyle=t.dark;ctx.lineWidth=2;ctx.stroke();
+  ctx.save();ctx.rotate(s.angle||0);
+  ctx.fillStyle='#ffffff';rr(-8,-3,16,6,3);ctx.fill();
+  ctx.strokeStyle=t.dark;ctx.lineWidth=1.2;rr(-8,-3,16,6,3);ctx.stroke();
+  ctx.restore();
+  ctx.restore();
+}
+function drawBrush(x,y,active){
+  ctx.save();ctx.translate(x,y);ctx.rotate(-0.5);
+  ctx.strokeStyle='#8a5a2b';ctx.lineWidth=5;ctx.lineCap='round';line(0,-6,26,-52);
+  ctx.fillStyle=active?'#f2b705':'#c98f1b';rr(-24,-8,48,13,4);ctx.fill();
+  ctx.strokeStyle='#7a5410';ctx.lineWidth=1.5;rr(-24,-8,48,13,4);ctx.stroke();
+  ctx.strokeStyle=active?'#ffe9a8':'#e8c877';ctx.lineWidth=2;
+  for(let i=-20;i<=20;i+=5)line(i,5,i-2,13);
+  ctx.restore();
+  if(active){
+    ctx.fillStyle='rgba(255,255,255,0.9)';
+    for(let i=0;i<7;i++){const a=i/7*Math.PI*2;
+      ctx.beginPath();ctx.arc(x+Math.cos(a)*30,y+Math.sin(a)*12,2.4,0,7);ctx.fill();}
+    ctx.lineWidth=4;ctx.strokeStyle='#0b2239';ctx.font='900 15px system-ui, sans-serif';ctx.textAlign='center';ctx.strokeText('MENYAPU!',x,y-66);text('MENYAPU!',x,y-66,15,'#ffffff','center','900');
+  }
+}
+function drawAim(){
+  if(G.phase!=='aim'||G.turn!==0)return;
+  // ghost stone at hack
+  drawStone({x:HACK.x,y:HACK.y,team:0,angle:G.spin});
+  // predicted curling path (same friction/curl model, no collisions)
+  let x=HACK.x,y=HACK.y;const sp0=210+G.power*430;
+  let vx=Math.cos(G.aimAngle)*sp0,vy=Math.sin(G.aimAngle)*sp0;
+  ctx.fillStyle='rgba(214,58,47,0.85)';
+  for(let i=0;i<220;i++){
+    const sp=Math.hypot(vx,vy);if(sp<14)break;
+    const curl=G.spin*20*clamp(160/(sp+60),0.35,1.5);
+    vx+=(-vy/sp)*curl*0.045;vy+=(vx/sp)*curl*0.045;
+    const nsp=Math.max(0,sp-188*0.045);vx*=nsp/sp;vy*=nsp/sp;
+    x+=vx*0.045;y+=vy*0.045;
+    if(i%4===0){ctx.beginPath();ctx.arc(x,y,3.4,0,7);ctx.fill();}
+    if(y<SHEET.y+10)break;
+  }
+  ctx.strokeStyle='#d63a2f';ctx.lineWidth=2.5;
+  ctx.beginPath();ctx.arc(x,y,STONE_R,0,7);ctx.stroke();
+  text('perkiraan berhenti',x+24,y,12,'#a3271e','left','700');
+}
+const buttons=[];
+function button(x,y,w,h,label,action,primary){
+  buttons.push({x,y,w,h,action});
+  ctx.fillStyle=primary?'#d63a2f':'#1d4e74';rr(x,y,w,h,10);ctx.fill();
+  ctx.strokeStyle='rgba(255,255,255,0.5)';ctx.lineWidth=1.5;rr(x,y,w,h,10);ctx.stroke();
+  text(label,x+w/2,y+h/2,16,'#ffffff','center','800');
+}
+function drawPanel(){
+  const x=884,w=360;
+  text('SAPU ES',x,52,40,'#ffffff','left','900');
+  text('Curling Nusantara',x+182,56,18,'#f2b705','left','800');
+  // scoreboard
+  ctx.fillStyle='rgba(255,255,255,0.08)';rr(x,84,w,196,14);ctx.fill();
+  ctx.strokeStyle='rgba(255,255,255,0.25)';rr(x,84,w,196,14);ctx.stroke();
+  text('PAPAN SKOR',x+18,108,15,'#9fd3f2','left','800');
+  text('END '+Math.min(G.end,ENDS)+' / '+ENDS,x+w-18,108,16,'#ffffff','right','900');
+  const cols=['END','1','2','3','4','TOTAL'];
+  const cw=[104,42,42,42,42,66];let cx=x+14;
+  cols.forEach((c,i)=>{text(c,cx+cw[i]/2,136,12,'#9fd3f2','center','800');cx+=cw[i];});
+  TEAMS.forEach((t,ti)=>{
+    const y=168+ti*44;cx=x+14;
+    ctx.fillStyle=t.color;ctx.beginPath();ctx.arc(cx+11,y,10,0,7);ctx.fill();
+    text(t.name,cx+28,y,16,'#ffffff','left','900');cx+=cw[0];
+    for(let e=0;e<ENDS;e++){
+      const v=G.scores[ti][e];
+      const cur=(e===G.end-1&&G.phase!=='gameOver');
+      if(cur){ctx.fillStyle='rgba(242,183,5,0.25)';rr(cx+3,y-16,cw[e+1]-6,32,7);ctx.fill();}
+      text(v===undefined?'·':String(v),cx+cw[e+1]/2,y,18,'#ffffff','center','800');cx+=cw[e+1];
+    }
+    text(String(total(ti)),cx+cw[5]/2,y,22,'#f2b705','center','900');
+  });
+  text('Hammer (lempar terakhir): '+TEAMS[G.hammer].name,x+18,258,15,'#ffffff','left','800');
+  // stones remaining
+  TEAMS.forEach((t,ti)=>{
+    const y=306+ti*34;
+    text(t.label,x,y,14,'#cfe6f4','left','700');
+    for(let i=0;i<PER_TEAM;i++){
+      const sx=x+196+i*40;
+      ctx.globalAlpha=i<remaining(ti)?1:0.22;
+      drawStone({x:sx,y,team:ti,angle:0.4});
+      ctx.globalAlpha=1;
+    }
+  });
+  // message
+  ctx.fillStyle='rgba(255,255,255,0.08)';rr(x,382,w,104,14);ctx.fill();
+  wrap(G.message,x+18,404,w-36,19,'#ffffff','900',false,true);
+  wrap(G.sub,x+18,456,w-36,13.5,'#cfe6f4','600',false,true);
+  // power + spin meters
+  text('TENAGA',x,518,13,'#9fd3f2','left','800');
+  ctx.fillStyle='rgba(255,255,255,0.15)';rr(x,532,w,20,9);ctx.fill();
+  const pg=ctx.createLinearGradient(x,0,x+w,0);
+  pg.addColorStop(0,'#37b24d');pg.addColorStop(0.65,'#f2b705');pg.addColorStop(1,'#d63a2f');
+  ctx.fillStyle=pg;rr(x,532,Math.max(18,w*G.power),20,9);ctx.fill();
+  text(Math.round(G.power*100)+'%',x+w,518,14,'#ffffff','right','800');
+  text('PUTARAN / CURL  (A ◀ ▶ D)',x,578,13,'#9fd3f2','left','800');
+  ctx.fillStyle='rgba(255,255,255,0.15)';rr(x,592,w,18,9);ctx.fill();
+  ctx.fillStyle='#ffffff';ctx.fillRect(x+w/2-1,592,2,18);
+  const sx=x+w/2+G.spin*(w/2-12);
+  ctx.fillStyle='#f2b705';ctx.beginPath();ctx.arc(sx,601,11,0,7);ctx.fill();
+  text(G.spin<-0.08?'◀ curl kiri':G.spin>0.08?'curl kanan ▶':'lurus',x+w,578,14,'#ffffff','right','800');
+  // action button
+  if(G.phase==='aim'&&G.turn===0)button(x,632,w,52,'LEMPAR BATU  (tahan klik = tenaga)','throw',true);
+  else if(G.phase==='endOver')button(x,632,w,52,'END BERIKUTNYA ▶','next',true);
+  else if(G.phase==='gameOver')button(x,632,w,52,'MAIN LAGI','restart',true);
+  else button(x,632,w,52,G.phase==='moving'?'BATU MELUNCUR… SAPU!':'AI BERPIKIR…','none',false);
+  // help
+  const help=[
+    'Mouse: bidik · tahan & lepas: tenaga + lempar',
+    'Meluncur: tahan mouse / Space / S = menyapu (brush)',
+    'Keyboard: ◀▶ bidik · ▲▼ tenaga · A/D curl · Enter · R ulang',
+    'Skor: batu terdekat ke button; satu tim mencetak poin/end.',
+    '4 end · 4 batu/tim/end · hammer pindah dari pencetak poin.'
+  ];
+  help.forEach((s,i)=>text(s,x,716+i*26,12.5,'#9fc3dd','left','600'));
+  if(G.banner&&(G.phase==='endOver'||G.phase==='gameOver')){
+    ctx.fillStyle='rgba(11,34,57,0.88)';rr(150,392,600,74,16);ctx.fill();
+    ctx.strokeStyle='#f2b705';ctx.lineWidth=2.5;rr(150,392,600,74,16);ctx.stroke();
+    wrap(G.banner,450,429,560,21,'#ffffff','900',true);
+  }
+}
+function wrap(str,x,y,maxW,size,color,weight,center,top){
+  ctx.font=(weight||'600')+' '+size+'px system-ui, "Segoe UI", sans-serif';
+  const words=String(str).split(' ');let lineStr='',lines=[];
+  for(const wd of words){
+    if(ctx.measureText(lineStr+' '+wd).width>maxW&&lineStr){lines.push(lineStr);lineStr=wd;}
+    else lineStr=lineStr?lineStr+' '+wd:wd;
+  }
+  if(lineStr)lines.push(lineStr);
+  lines.slice(0,3).forEach((l,i)=>text(l,x,top?y+i*(size+4):y+(i-(lines.length-1)/2)*(size+5),size,color,center?'center':'left',weight));
+}
+function draw(){
+  buttons.length=0;
+  drawSheet();
+  drawTrails();
+  drawAim();
+  for(const s of G.stones)drawStone(s);
+  // brush in front of the moving thrown stone while sweeping (or AI sweeping)
+  const last=G.stones[G.stones.length-1];
+  if(G.phase==='moving'&&last&&last.moving){
+    const sp=Math.hypot(last.vx,last.vy)||1;
+    const bx=last.x+last.vx/sp*44,by=last.y+last.vy/sp*44;
+    const aiSweep=last.team===1&&sp<190;
+    if(G.sweeping||aiSweep)drawBrush(bx,by,true);
+    else if(last.team===0)drawBrush(bx,by,false);
+  }
+  if(G.sceneBrush)drawBrush(G.sceneBrush.x,G.sceneBrush.y,true);
+  text('SAPU ES · sheet tampak atas (top-down) · house di ujung atas',56,40,17,'#cfe6f4','left','700');
+  drawPanel();
+}
+
+/* ---------------- input ---------------- */
+function toGame(e){
+  const r=cv.getBoundingClientRect();
+  return{x:(e.clientX-r.left)*W/r.width,y:(e.clientY-r.top)*H/r.height};
+}
+cv.addEventListener('mousemove',e=>{
+  G.mouse=toGame(e);
+  if(G.phase==='aim'&&G.turn===0&&!G.charging){
+    const a=Math.atan2(G.mouse.y-HACK.y,G.mouse.x-HACK.x);
+    G.aimAngle=clamp(a,-Math.PI/2-0.42,-Math.PI/2+0.42);
+  }
+});
+cv.addEventListener('mousedown',e=>{
+  const m=toGame(e);
+  for(const b of buttons){
+    if(m.x>=b.x&&m.x<=b.x+b.w&&m.y>=b.y&&m.y<=b.y+b.h){
+      if(b.action==='throw'){throwStone(0,G.aimAngle,G.power,G.spin);return;}
+      if(b.action==='next'){nextEnd();return;}
+      if(b.action==='restart'){resetMatch();return;}
+      return;
+    }
+  }
+  if(G.phase==='aim'&&G.turn===0){G.charging=true;G.chargeDir=1;}
+  else if(G.phase==='moving')G.sweeping=true;
+});
+window.addEventListener('mouseup',()=>{
+  if(G.charging&&G.phase==='aim'&&G.turn===0){G.charging=false;throwStone(0,G.aimAngle,G.power,G.spin);}
+  G.sweeping=false;
+});
+const keys={};
+window.addEventListener('keydown',e=>{
+  if(['Space','ArrowUp','ArrowDown','ArrowLeft','ArrowRight'].includes(e.code))e.preventDefault();
+  if(keys[e.code])return;keys[e.code]=true;
+  if(e.code==='Space'){
+    if(G.phase==='aim'&&G.turn===0){G.charging=true;G.chargeDir=1;}
+    else if(G.phase==='moving')G.sweeping=true;
+  }
+  if(e.code==='KeyS'&&G.phase==='moving')G.sweeping=true;
+  if(e.code==='Enter'){
+    if(G.phase==='aim'&&G.turn===0)throwStone(0,G.aimAngle,G.power,G.spin);
+    else if(G.phase==='endOver')nextEnd();
+    else if(G.phase==='gameOver')resetMatch();
+  }
+  if(e.code==='KeyR')resetMatch();
+});
+window.addEventListener('keyup',e=>{
+  keys[e.code]=false;
+  if(e.code==='Space'){
+    if(G.charging&&G.phase==='aim'&&G.turn===0){G.charging=false;throwStone(0,G.aimAngle,G.power,G.spin);}
+    G.sweeping=false;
+  }
+  if(e.code==='KeyS')G.sweeping=false;
+});
+function pollKeys(dt){
+  if(G.phase!=='aim'||G.turn!==0)return;
+  if(keys.ArrowLeft)G.aimAngle=clamp(G.aimAngle-0.35*dt,-Math.PI/2-0.42,-Math.PI/2+0.42);
+  if(keys.ArrowRight)G.aimAngle=clamp(G.aimAngle+0.35*dt,-Math.PI/2-0.42,-Math.PI/2+0.42);
+  if(keys.ArrowUp)G.power=clamp(G.power+0.5*dt,0.15,1);
+  if(keys.ArrowDown)G.power=clamp(G.power-0.5*dt,0.15,1);
+  if(keys.KeyA)G.spin=clamp(G.spin-1.4*dt,-1,1);
+  if(keys.KeyD)G.spin=clamp(G.spin+1.4*dt,-1,1);
+}
+
+/* ---------------- scene presets (screenshots / demo) ---------------- */
+function place(team,x,y,angle){const s={x,y,vx:0,vy:0,team,spin:0,angle:angle||0.4,moving:false,trail:[],id:0,crossedHog:true};G.stones.push(s);return s;}
+function trailFor(s,fromX,fromY,sweptFrom){
+  s.trail=[];const n=42;
+  for(let i=0;i<=n;i++){
+    const t=i/n;
+    const x=fromX+(s.x-fromX)*t+Math.sin(t*Math.PI)*26;
+    const y=fromY+(s.y-fromY)*t;
+    s.trail.push({x,y,swept:t>=sweptFrom});
+  }
+}
+function preset(name){
+  resetMatch();G.frozen=true;
+  if(name==='aim'){
+    G.end=2;G.hammer=1;G.scores=[[2],[0]];G.turn=0;G.phase='aim';
+    G.thrown=[2,2];G.power=0.62;G.spin=0.45;G.aimAngle=-Math.PI/2+0.045;
+    place(1,HOUSE.x-38,HOUSE.y+30,0.7);place(0,HOUSE.x+52,HOUSE.y-14,0.2);
+    place(1,HOUSE.x+96,HOUSE.y+64,1.1);place(0,HOUSE.x-118,HOUSE.y+118,0.5);
+    G.message='Giliran Anda — Merah';G.sub='Bidik dengan mouse, atur curl (A/D), tahan klik untuk tenaga lalu lepas untuk melempar.';
+  }else if(name==='sweep'){
+    G.end=2;G.hammer=1;G.scores=[[2],[0]];G.turn=0;G.phase='moving';
+    G.thrown=[3,2];G.power=0.66;G.spin=0.3;
+    place(1,HOUSE.x-34,HOUSE.y+26,0.7);place(0,HOUSE.x+58,HOUSE.y-20,0.2);
+    place(1,HOUSE.x+104,HOUSE.y+70,1.1);place(0,HOUSE.x-126,HOUSE.y+128,0.5);
+    const s=place(0,HOUSE.x-14,436,0.9);s.moving=true;s.vx=8;s.vy=-150;
+    trailFor(s,HACK.x,HACK.y,0.45);
+    G.sweeping=true;G.sceneBrush={x:s.x+6,y:s.y-46};
+    G.message='MENYAPU! Merah meluncur ke house';
+    G.sub='Jejak sapu (brush trail) putih: gesekan berkurang, batu lebih jauh & lebih lurus.';
+  }else if(name==='house'){
+    G.end=3;G.hammer=0;G.scores=[[2,0],[0,1]];G.turn=1;G.phase='aim';
+    G.thrown=[3,3];G.power=0.58;G.spin=-0.3;
+    place(0,HOUSE.x-16,HOUSE.y+12,0.3);place(1,HOUSE.x+44,HOUSE.y-26,0.9);
+    place(0,HOUSE.x+78,HOUSE.y+38,0.6);place(1,HOUSE.x-72,HOUSE.y-44,1.2);
+    place(0,HOUSE.x-104,HOUSE.y+74,0.1);place(1,HOUSE.x+128,HOUSE.y+96,0.8);
+    const s=G.stones[0];trailFor(s,HACK.x,HACK.y,0.55);
+    G.message='House ketat — Merah paling dekat ke button';
+    G.sub='Hanya tim dengan batu terdekat yang mencetak poin; hitung batu yang lebih dekat dari batu lawan terbaik.';
+  }else if(name==='score'){
+    G.end=4;G.hammer=1;G.scores=[[2,0,1,2],[0,1,0,0]];G.turn=0;G.phase='endOver';
+    G.thrown=[4,4];
+    place(0,HOUSE.x-20,HOUSE.y+16,0.3);place(1,HOUSE.x+50,HOUSE.y-30,0.9);
+    place(0,HOUSE.x+84,HOUSE.y+44,0.6);place(1,HOUSE.x-80,HOUSE.y-52,1.2);
+    place(0,HOUSE.x-118,HOUSE.y+88,0.1);place(1,HOUSE.x+140,HOUSE.y+110,0.8);
+    place(0,HOUSE.x+18,HOUSE.y+96,0.4);place(1,HOUSE.x-150,HOUSE.y+150,1.0);
+    trailFor(G.stones[0],HACK.x,HACK.y,0.5);
+    G.banner='END 4: MERAH mencetak 2 poin — total MERAH 5 · BIRU 1';
+    G.message='Pertandingan selesai — Anda menang 5 — 1';
+    G.sub='Papan skor lengkap 4 end, hammer terakhir di Biru. Tekan R / MAIN LAGI untuk tanding ulang.';
+    G.phase='gameOver';
+  }
+}
+const scene=new URLSearchParams(location.search).get('scene');
+if(scene)preset(scene);else resetMatch();
+
+let lastT=performance.now();
+function frame(now){
+  const dt=Math.min(0.033,(now-lastT)/1000);lastT=now;
+  if(!G.frozen){
+    pollKeys(dt);
+    if(G.charging){
+      G.power+=G.chargeDir*dt*0.85;
+      if(G.power>=1){G.power=1;G.chargeDir=-1;}
+      if(G.power<=0.15){G.power=0.15;G.chargeDir=1;}
+    }
+    if(G.phase==='aim'&&G.turn===1){
+      G.aiTimer-=dt;if(G.aiTimer<=0)aiThrow();
+    }
+    if(G.phase==='moving')stepPhysics(dt);
+  }
+  draw();
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
