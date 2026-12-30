@@ -364,7 +364,7 @@ function drawPanel(){
   const help=[
     'Mouse: bidik · tahan & lepas: tenaga + lempar',
     'Meluncur: tahan mouse / Space / S = menyapu (brush)',
-    'Keyboard: ◀▶ bidik · ▲▼ tenaga · A/D curl · Enter · R ulang',
+    'Keyboard: ◀▶ bidik · ▲▼ tenaga · A/D curl · Shift = bidik halus · Enter · R ulang',
     'Skor: batu terdekat ke button; satu tim mencetak poin/end.',
     '4 end · 4 batu/tim/end · hammer pindah dari pencetak poin.'
   ];
@@ -460,12 +460,16 @@ window.addEventListener('keyup',e=>{
 });
 function pollKeys(dt){
   if(G.phase!=='aim'||G.turn!==0)return;
-  if(keys.ArrowLeft)G.aimAngle=clamp(G.aimAngle-0.35*dt,-Math.PI/2-0.42,-Math.PI/2+0.42);
-  if(keys.ArrowRight)G.aimAngle=clamp(G.aimAngle+0.35*dt,-Math.PI/2-0.42,-Math.PI/2+0.42);
-  if(keys.ArrowUp)G.power=clamp(G.power+0.5*dt,0.15,1);
-  if(keys.ArrowDown)G.power=clamp(G.power-0.5*dt,0.15,1);
-  if(keys.KeyA)G.spin=clamp(G.spin-1.4*dt,-1,1);
-  if(keys.KeyD)G.spin=clamp(G.spin+1.4*dt,-1,1);
+  // Hold Shift for fine aim: every adjustment runs at quarter speed, so a
+  // player can nudge angle/power/curl onto the exact line before throwing.
+  const fine=(keys.ShiftLeft||keys.ShiftRight)?0.25:1;
+  const aimStep=0.35*dt*fine, powerStep=0.5*dt*fine, spinStep=1.4*dt*fine;
+  if(keys.ArrowLeft)G.aimAngle=clamp(G.aimAngle-aimStep,-Math.PI/2-0.42,-Math.PI/2+0.42);
+  if(keys.ArrowRight)G.aimAngle=clamp(G.aimAngle+aimStep,-Math.PI/2-0.42,-Math.PI/2+0.42);
+  if(keys.ArrowUp)G.power=clamp(G.power+powerStep,0.15,1);
+  if(keys.ArrowDown)G.power=clamp(G.power-powerStep,0.15,1);
+  if(keys.KeyA)G.spin=clamp(G.spin-spinStep,-1,1);
+  if(keys.KeyD)G.spin=clamp(G.spin+spinStep,-1,1);
 }
 
 /* ---------------- scene presets (screenshots / demo) ---------------- */
