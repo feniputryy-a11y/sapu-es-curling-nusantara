@@ -1,9 +1,14 @@
-// Sapu Es: Curling Nusantara — entry builder (Node 22, standard library only).
-// Copies game/ and screenshots/ beside this file to /output and writes
-// /output/dossier.json with the vendored make.fun library, exactly as the
-// kit starter hands an entry in. Local check:
-//   mkdir -p out && OUTPUT_DIR=out node main.ts
-// (MAKEFUN_OUTPUT_DIR is honoured too, as in the starter.)
+// Sapu Es: Curling Nusantara — hand-in builder.
+//
+// What this file does, in order:
+//   1. copy game/ and screenshots/ (beside this file) into the output dir;
+//   2. ask the vendored make.fun library to write dossier.json there;
+//   3. if the library refuses, print every refusal it would make (not just
+//      the first) so a local run shows the whole fix list at once.
+//
+// Run it locally with:  mkdir -p out && OUTPUT_DIR=out node main.ts
+// MAKEFUN_OUTPUT_DIR works too; with neither set, output goes to /output,
+// which is where the grader looks. Node 22, standard library only.
 
 import { cpSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { closeSync, lstatSync, openSync, readdirSync, readSync } from 'node:fs';
@@ -12,37 +17,47 @@ import { fileURLToPath } from 'node:url';
 import { buildDossier } from './vendor/makefun-game.ts';
 import { DOSSIER_MAX_BYTES, DOSSIER_MAX_IMAGES, DossierError, GAME_PATH_MAX_BYTES, INDEX_HTML_MAX_BYTES, type DossierCaps } from './vendor/makefun-game.ts';
 
-const here = fileURLToPath(new URL('.', import.meta.url));
-const out = process.env.OUTPUT_DIR ?? process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
-
-mkdirSync(out, { recursive: true });
-cpSync(join(here, 'game'), join(out, 'game'), { recursive: true });
-mkdirSync(join(out, 'screenshots'), { recursive: true });
-if (existsSync(join(here, 'screenshots'))) cpSync(join(here, 'screenshots'), join(out, 'screenshots'), { recursive: true });
-
-// The scorer's own caps (reference/gate.json): only text_max_bytes shapes the bytes; the others refuse an entry the
-// scorer would refuse (more than 4 screenshots or one over 256 KiB; more than 993 files in game/ or 48 MiB of game
-// files, in all, or a path under game/ over 1000 bytes: game/ counts beside /output's own 1000-entry cap, its
-// screenshots/ and dossier.json).
-const caps: DossierCaps = {
+// Scorer caps, mirrored so a refusal here matches a refusal there:
+// at most 4 screenshots of 256 KiB each; game/ at most 993 entries and
+// 48 MiB in total, no path inside it longer than 1000 bytes. Only
+// text_max_bytes changes the dossier's own bytes.
+const CAPS: DossierCaps = {
   text_max_bytes: 163840,
   screenshots: { max: 4, max_bytes: 262144 },
   game_max_files: 993,
   game_max_bytes: 50331648,
   game_path_max_bytes: 1000,
 };
-try {
-  writeFileSync(
-    join(out, 'dossier.json'),
-    buildDossier(out, caps),
-  );
-} catch (err) {
-  if (!(err instanceof DossierError)) throw err;
-  // buildDossier stops at its first refusal; print every one, each path with the cap it is over, and exit 1. The
-  // grader keeps a run's output from you, so a local run (above) is where you read this before you submit.
-  console.error(refusalReport(out, 'game', caps, err));
-  process.exitCode = 1;
+
+function copyEntry(sourceDir: string, outputDir: string): void {
+  mkdirSync(outputDir, { recursive: true });
+  cpSync(join(sourceDir, 'game'), join(outputDir, 'game'), { recursive: true });
+  mkdirSync(join(outputDir, 'screenshots'), { recursive: true });
+  const shots = join(sourceDir, 'screenshots');
+  if (existsSync(shots)) {
+    cpSync(shots, join(outputDir, 'screenshots'), { recursive: true });
+  }
 }
+
+function main(): void {
+  const sourceDir = fileURLToPath(new URL('.', import.meta.url));
+  const outputDir =
+    process.env.OUTPUT_DIR ?? process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
+
+  copyEntry(sourceDir, outputDir);
+
+  try {
+    writeFileSync(join(outputDir, 'dossier.json'), buildDossier(outputDir, CAPS));
+  } catch (err) {
+    if (!(err instanceof DossierError)) throw err;
+    // The grader does not show us this output, so the local run above is
+    // where refusals get read. List them all, then fail the run.
+    console.error(refusalReport(outputDir, 'game', CAPS, err));
+    process.exitCode = 1;
+  }
+}
+
+main();
 
 // ---- dossier refusals: this block is the same in every make.fun game and app kit's main.ts ----
 
